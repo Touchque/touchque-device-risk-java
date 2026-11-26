@@ -19,7 +19,7 @@ requestId to the main SDK's `LoginRequestOptions.deviceRiskRequestId(…)` / `Ri
 <dependency>
   <groupId>com.touchque</groupId>
   <artifactId>touchque-device-risk</artifactId>
-  <version>1.0.0</version>
+  <version>1.1.0</version>
 </dependency>
 ```
 
@@ -64,6 +64,41 @@ with it blocked, only gets the visitor a step-up.
   `wouldDo` (`allow`, `number_match`, `passkey`, `block`) and every reason with its points and who proves it
   (`server`, `site`, `page`, `brand`). It decides nothing yet.
 
+`network()` and `bot()` come as the API answers them (`JsonNode`), in `getEvent()` and search rows too.
+
+`network` is the address as the risk engine saw it, never coordinates: the operator (`asn`, `asnOrg`), `type`
+(`isp`, `hosting`, `tor`, `relay` for Apple's iCloud Private Relay, `unknown`) and `proxy` (on a public proxy list in
+the last 30 days: context; absent from older servers). Newer servers add `kind`, the kind of network: `residential`, `mobile_carrier`,
+`education`, `business`, `public_wifi`, `hosting`, `proxy`, `vpn`, `tor`, `relay` or `unknown`
+(`DeviceRiskClient.NETWORK_KINDS`). It is an open list: new values may be added in minor versions, so keep a default
+branch. `kindSource` says where the kind came from, and `vpn` is a VPN company's own address. `shared` means many
+browsers used this address on your pages in the last 24 hours (a school, an office, a café, a mobile operator), with
+`sharedVisitors24h` and `sharedAccounts24h` as "at least" counts (1, 2, 5, 10, 100 or 1000). `lookAlikeMatching`
+`false` means the browser was recognised only by its own key, cookie or stored id, never because it looks like
+another one. The suspect score counts one network reason at most: Tor (30 points), hosting (20), a VPN
+(`network_vpn`, 10) or a proxy (`network_proxy`, 6); the other kinds, `shared` and `lookAlikeMatching` add nothing.
+The new fields are absent from older servers and null for identifications made before them.
+
+Touchque uses the IP2Proxy LITE database for [proxy and VPN detection](https://www.ip2location.com).
+This site or product includes IP2Proxy LITE data available from https://lite.ip2location.com.
+
+```java
+JsonNode net = r.network();                                         // null without an address
+String kind = net == null ? null : net.path("kind").asText(null);  // null: not classified
+boolean shared = net != null && net.path("shared").asBoolean(false);
+```
+
+`bot` sums up what the page saw: `result` (`detected`, `suspected`, `not_detected`), `type` (`ai_agent`,
+`automation`, `script`), `reasons` and `tools`. `tools` names the automation tools (`selenium`, `playwright`,
+`puppeteer`, `phantomjs`, `nightmare`, `headless_chrome`) and, from servers since 2026-11-25 and pages on the browser
+SDK 3.2.0 or later, the AI agents driving the page: `claude_agent` (the Claude app's browser or Claude in Chrome),
+`comet_agent` (Perplexity Comet), `genspark_agent`, `browser_use`, `stagehand` and `skyvern`. Each tool is also a
+`tool_<name>` reason. Other reasons include `headless_window` (headless Chrome's default window), `emulator` (an
+Android emulator), `cdp_input` (a press with no pressure), `input_no_focus` (a click or key into a page that was not in
+front), `insert_text_bulk` (text that arrived whole, no key pressed) and `scripted_click` (a form sent with no click
+or key); older servers send no AI agents and none of the last four. New tools and reasons may be added in minor
+versions.
+
 ## Read and search identifications
 
 ```java
@@ -81,6 +116,11 @@ do {
 
 `from`/`to` take YYYY-MM-DD or ISO times (7 days by default, at most 90). `ip` is an address or a CIDR range
 and is never returned. A search that would read too much is a 422 `search_too_broad`.
+
+`networkKind("education")` keeps one kind of network (`kind` is the page): it matches only identifications classified
+since network kind exists, never older ones. `shared(true)` keeps the identifications whose own address was shared,
+`shared(false)` the ones counted and not shared; an identification that was not counted matches neither. Older
+servers ignore both filters.
 
 ## Report what a visitor did
 
@@ -100,6 +140,47 @@ network). For 24 hours the visitor's next checks carry the abuse codes and the s
 a card number is refused with `TouchqueConfigException` before a request is made. `phone` (for `otp_sent`) and
 `path` (for `not_found` / `forbidden`; only its class is counted) are optional.
 
+## Bot check: a request that never runs your page
+
+Many bots never run JavaScript, so the page tag never sees them: ChatGPT-User, GPTBot, Meta's crawlers, curl,
+scripts. Send Touchque one visitor request's address and headers from your server; it answers which bot it is,
+whether that name is proven, and what it would do. Touchque decides on its own servers with its own data (the bot
+operators' published addresses and signing keys, its own reverse DNS), never another service. What it cannot check
+right now is `claimed`, never a guess.
+
+```java
+// Spring MVC, or any servlet: one header(...) per header line, in the order your server received them.
+BotCheckRequest.Builder b = BotCheckRequest.builder()
+        .ip(request.getRemoteAddr())                 // behind your own proxy: the address it forwarded
+        .method(request.getMethod())
+        .url(request.getRequestURL().toString());    // only the scheme, host, port and path are sent
+// httpVersion(...) and tls(...) only from what your edge saw: getProtocol() is the connection to this server.
+for (String name : Collections.list(request.getHeaderNames())) {
+    for (String value : Collections.list(request.getHeaders(name))) b.header(name, value);
+}
+BotCheckResult r = dr.botCheck(b.build());
+if ("block".equals(r.suggestion())) {
+    // A spoofed name: it says ChatGPT-User and OpenAI's own list says otherwise. Your call: Touchque only advises.
+}
+```
+
+`bot`: `result` (`detected`, `suspected`, `not_detected`), `category` (`ai_assistant`, `ai_crawler`, `http_client`,
+`headless_browser`…), `provider` and `name` (`OpenAI`, `ChatGPT-User`), `identity` (`verified`; `unverified`, a
+spoofed name; `claimed`, a name it cannot check), `verifiedBy` (`signature`, `ip_list`, `reverse_dns`, `asn`),
+`confidence`, `rule` and every reason as a sentence. Then `network` (`asn`, `asnOrg`, `countryCode`, `hosting`),
+`suggestion` (`allow`, `block`, `challenge`: advice in shadow, Touchque never enforces it) and `rulesVersion`. New
+values come through as they are, and the whole answer stays in `raw()`.
+
+`Authorization`, `Cookie`, `Proxy-Authorization`, `X-Api-Key` and `Set-Cookie` go with empty values and the query
+string stays on your server; Touchque never logs or stores header values. What the visitor sent never makes it throw:
+the first 100 headers go, a name is cut to 128 characters and a value to 4,096, the body is kept under 32 KB, and
+`truncated()` tells Touchque so; a header HTTP does not allow, a method other than 1 to 16 letters or a URL Touchque
+could not read is left out. Only no `ip` (or one that is not an address) or a header without a name is refused with
+`TouchqueConfigException` before any request. A request with no headers goes as `[]`. Pass `httpVersion(...)` and
+`tls(...)` only when your edge tells you what the visitor's were: behind a proxy, `getProtocol()` is the proxy's. If
+your platform gives headers as a map without their order, use `unorderedHeaders(map)`. The call runs on your request
+path, so keep the client's `timeout` short.
+
 ## Webhooks
 
 ```java
@@ -118,7 +199,7 @@ Redis or your database.
 
 | Exception | When |
 |---|---|
-| `TouchqueConfigException` | Missing keys, a swapped key and secret, plain http to a remote host, a bad argument, a card number |
+| `TouchqueConfigException` | Missing keys, a swapped key and secret, plain http to a remote host, a bad argument, a card number, a bot check without the visitor's address |
 | `TouchqueApiException` | Touchque answered with an error: `status()`, `code()` (`device_risk_off`, `invalid_request`…), `caseCode()`, `retryAfter()`, `body()` |
 | `TouchqueFeatureException` | 403: Device risk is not in the organization's plan, is being turned off, or is off on this deployment (`feature()` is `device_risk`) |
 | `TouchqueNetworkException` | The request never reached Touchque (generally safe to retry) |

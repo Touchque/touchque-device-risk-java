@@ -33,6 +33,9 @@ import java.util.regex.Pattern;
  * signal device_identification_missing), never an exception: a page without the tag, or with it blocked, only
  * gets the visitor a step-up. Every call is signed with your API secret, so it belongs on your server.
  * Thread-safe; create one and reuse it.
+ *
+ * <p>A bot that never runs your page (ChatGPT-User, GPTBot, curl, a script) never reaches the tag: send its request's
+ * address and headers to {@link #botCheck} instead.
  */
 public final class DeviceRiskClient {
     public static final String DEFAULT_BASE_URL = DeviceRiskOptions.DEFAULT_BASE_URL;
@@ -45,6 +48,17 @@ public final class DeviceRiskClient {
 
     /** How a visitor was recognised ({@code matchedBy} in {@code visitor}, an event and a search row). */
     public static final List<String> MATCHED_BY = List.of("key", "fpc", "sid", "traits", "new");
+
+    /**
+     * The kind of network an address is on ({@code network.kind} in a check, an event and a search row; what
+     * {@link SearchOptions#networkKind} takes): residential (a home or office line), mobile_carrier, education (a school
+     * or university), business (a company or an institution), public_wifi, hosting, proxy (a proxy company's own
+     * network), vpn (a VPN company's), tor, relay (Apple's iCloud Private Relay) or unknown. A VPN, hosting, a proxy
+     * company, Tor and a relay always win over a place. An open list: new values may be added in minor versions and
+     * come through as they came, so keep a default branch. Absent from older servers.
+     */
+    public static final List<String> NETWORK_KINDS = List.of("residential", "mobile_carrier", "education", "business", "public_wifi", "hosting",
+            "proxy", "vpn", "tor", "relay", "unknown");
 
     /** What {@link #activity} reports. */
     public static final List<String> ACTIVITY_TYPES = List.of("payment_attempt", "login_failed", "not_found", "forbidden", "otp_sent", "code_failed");
@@ -64,6 +78,7 @@ public final class DeviceRiskClient {
     private static final Pattern LAST4 = Pattern.compile("^[0-9]{4}$");
     private static final Pattern CARD_NUMBER = Pattern.compile("^[0-9]{12,19}$");
     private static final Pattern PHONE = Pattern.compile("^\\+?[0-9]{6,15}$");
+    private static final Pattern ASN = Pattern.compile("^[0-9]{1,10}$");
 
     private final TouchqueHttp http;
     private final DeviceRiskWebhook webhook;
@@ -135,9 +150,10 @@ public final class DeviceRiskClient {
      * device_step_up_by_admin, device_identification_missing (no identification, or one that does not
      * verify), device_pointer_synthetic (the pointer or a finger moved like software),
      * device_new_storage_burst and device_network_signup_burst (many new browsers, or sign-ups, in a day
-     * from phones like this one on this network), device_input_synthetic (typed or clicked like software)
-     * and device_ai_agent (an AI agent or bot by its own signature or user agent); these two ask for a
-     * number-matched step-up only, never a block. An activity you reported may add abuse_* codes for 24 hours
+     * from devices like this one on this network: phones, or identical computers where look-alikes are not
+     * joined), device_input_synthetic (typed or clicked like software) and device_ai_agent (an AI agent or
+     * bot by its own signature or user agent, or an AI agent's marks on the page it drives); these two ask
+     * for a number-matched step-up only, never a block. An activity you reported may add abuse_* codes for 24 hours
      * ({@link #ABUSE_SIGNALS}). New codes are added in minor versions.
      * {@code strength}: number_match, passkey or none.
      */
@@ -177,15 +193,47 @@ public final class DeviceRiskClient {
      * which raises device_identification_missing: missing (none or empty), unknown (made up, or another
      * workspace's), expired (over 15 minutes old), invalid. {@code visitorId} ({@code tqv_…}) is this
      * browser in your workspace only. {@code visitor}: firstSeenAt, lastSeenAt, seenCount, matchedBy (key, fpc,
-     * sid, traits, new), sealed, status, labels. {@code stepUp}: ask for more on this page, never a reason to
+     * sid, traits, new), sealed, status (your admin's mark), labels and {@code mark}: the mark actually applied to
+     * this identification, step_up always, trusted only when the browser matched by its stored key or id (never by
+     * traits), else null (any other value reads as null; older servers send no mark). {@code stepUp}: ask for more on this page, never a reason to
      * refuse. {@code mode}: enforce when at least one raised signal is enforced, else shadow. {@code caseCode}
-     * opens the decision record ("Why?"). {@code network}: the address as the risk engine saw it (never
-     * coordinates; type isp, hosting, tor or unknown). {@code velocity}: the visitor's counts. {@code bot}: one
-     * answer to "a bot?" (result detected, suspected or not_detected; reasons; type ai_agent, automation, script
-     * or null; tools; agent; input). {@code accountDevice}: whether this account used this device before (null
-     * before an account is named, or on older servers). {@code suspect}: the suspect score, in shadow (null on
-     * older servers). {@code engine}: "unavailable" when the risk engine could not be reached and the verdict is a
-     * safe default (null when the answer carries none).
+     * opens the decision record ("Why?"). {@code network}: the address as the risk engine saw it (below).
+     * {@code velocity}: the visitor's counts. {@code bot}: one answer to "a bot?" (below). {@code accountDevice}:
+     * whether this account used this device before (null before an account is named, or on older servers).
+     * {@code suspect}: the suspect score, in shadow (null on older servers). {@code engine}: "unavailable" when the
+     * risk engine could not be reached and the verdict is a safe default (null when the answer carries none).
+     *
+     * <p>{@code network}, as the API answers it (null without an address; never coordinates): countryCode, region, city,
+     * accuracyKm, timeZone, asn, asnOrg (the operator), type (isp; hosting, a cloud or hosting network; tor; relay,
+     * Apple's iCloud Private Relay, shared by many Apple users and never treated as a VPN or hosting; unknown), tor,
+     * hosting, hostingProvider, proxy (on a public proxy list in the last 30 days: context, it counts little; absent from
+     * older servers; the proxy list includes IP2Proxy LITE data available from https://lite.ip2location.com),
+     * timezoneMismatch and, absent from older servers and null for an identification made before them: kind
+     * ({@link #NETWORK_KINDS}, an open list: new values may be added in minor versions), kindSource (where the kind came
+     * from: address, an address list such as Tor, the relay or a cloud's published ranges; network, Touchque's list of
+     * networks; mixed, a provider of homes, offices and mobile on one network; network_open, an open community network
+     * anyone can join; name, the operator's name only: shown, never used for a decision), vpn (a VPN company's own
+     * address), shared (many browsers used this address on your pages in the last 24 hours: 10 or more, or 5 or more
+     * accounts from 3 or more browsers; context only), sharedVisitors24h and sharedAccounts24h (at least this many: 1, 2,
+     * 5, 10, 100 or 1000) and lookAlikeMatching (false: this computer was recognised only by its own key, cookie or
+     * stored id, never because it looks like another one; true: look-alike matching was allowed; null: not decided). The
+     * shared fields describe the identification's own address: null when the answer is about another address, or it was
+     * not counted.
+     *
+     * <p>{@code bot}, as the API answers it: result (detected, suspected or not_detected); reasons, the detected ones
+     * first (webdriver, headless, {@code tool_<name>} for each tool, agent_verified), then the suspected ones
+     * (pointer_synthetic, input_synthetic, agent_pace, zero_window, headless_window, emulator, cdp, cdp_input: a press
+     * with no pressure, input_no_focus: a click or key into a page that was not in front, insert_text_bulk: text that
+     * arrived whole with no key pressed, scripted_click: a form sent with no click or key, agent_unverified,
+     * agent_claimed), soft_gpu only next to another; type (ai_agent: an AI agent or bot by its identity or its marks
+     * on the page, or a pause before every step; automation: a driven browser; script: moved or typed like software
+     * in a browser that shows no driver; or null); tools, the automation tools (selenium, playwright, puppeteer,
+     * phantomjs, nightmare, headless_chrome) and AI agents (claude_agent: the Claude app's browser or Claude in
+     * Chrome; comet_agent: Perplexity Comet; genspark_agent, browser_use, stagehand, skyvern) whose marks were on the
+     * page; agent (provider, name, category, identity verified, unverified or claimed; or null); and input. The AI
+     * agents and cdp_input, input_no_focus, insert_text_bulk and scripted_click come from servers since 2026-11-25
+     * (absent from older ones), for pages on the browser SDK 3.2.0 or later. New tools and reasons may be added in
+     * minor versions.
      */
     public record CheckResult(String report, String requestId, String visitorId, Double confidence, JsonNode visitor, JsonNode counts,
             JsonNode network, JsonNode velocity, JsonNode bot, AccountDevice accountDevice, Suspect suspect,
@@ -217,7 +265,9 @@ public final class DeviceRiskClient {
     /**
      * {@link #searchEvents}' filters, each one only when set. {@code from}/{@code to}: YYYY-MM-DD or ISO times
      * (7 days by default, at most 90, within your retention); {@code ip}: an address or a CIDR range, never
-     * returned; {@code cursor}: the previous page's {@code nextCursor}, as it came; {@code limit}: 1 to 100.
+     * returned; {@code cursor}: the previous page's {@code nextCursor}, as it came; {@code limit}: 1 to 100;
+     * {@code kind}: the page (sign_in, sign_up, password_reset, approval); {@link #networkKind} and {@link #shared}:
+     * the network. Older servers ignore networkKind and shared, and answer as without them.
      */
     public static final class SearchOptions {
         private final Map<String, String> params = new LinkedHashMap<>();
@@ -239,6 +289,27 @@ public final class DeviceRiskClient {
         public SearchOptions requestId(String v) { return put("requestId", v); }
         public SearchOptions cursor(String v) { return put("cursor", v); }
 
+        /**
+         * Only one kind of network ({@code network.kind}, {@link DeviceRiskClient#NETWORK_KINDS}; sent as
+         * {@code networkKind}, since {@code kind} is the page). It matches only identifications classified since
+         * network kind exists: older ones have none. Sent as it is: a value the server does not know is a 400
+         * {@code invalid_network_kind}.
+         */
+        public SearchOptions networkKind(String v) { return put("networkKind", v); }
+
+        /**
+         * {@code true}: only the identifications whose own address was shared (many browsers on your pages in 24
+         * hours); {@code false}: only the ones counted and not shared. An identification that was not counted matches
+         * neither. {@code null} (the default): no filter. Sent as {@code shared=true} or {@code shared=false}.
+         */
+        public SearchOptions shared(Boolean v) {
+            if (v == null) {
+                params.remove("shared");
+                return this;
+            }
+            return put("shared", v ? "true" : "false");
+        }
+
         public SearchOptions limit(int v) {
             if (v < 1 || v > 100) throw new TouchqueConfigException("deviceRisk.searchEvents() limit must be 1 to 100");
             return put("limit", Integer.toString(v));
@@ -247,7 +318,9 @@ public final class DeviceRiskClient {
 
     /**
      * One page: pass {@code nextCursor} back as {@code cursor} until it is null. No event carries an address. A
-     * row's {@code matchedBy} is key, fpc, sid, traits or new; its {@code suspect} reads with {@link #parseSuspect}.
+     * row's {@code matchedBy} is key, fpc, sid, traits or new; its {@code suspect} reads with {@link #parseSuspect};
+     * its {@code network} is as in {@link CheckResult} (the operator, the type and, on newer servers, the kind of
+     * network and the shared fields).
      */
     public record SearchResult(List<JsonNode> events, String nextCursor, String from, String to) {}
 
@@ -266,8 +339,9 @@ public final class DeviceRiskClient {
 
     /**
      * The trusted identification behind a requestId ({@code GET /device-risk/events/{requestId}}): the visitor, how
-     * sure, what the page showed, the engine's verdict, and on newer servers {@code accountDevice} and
-     * {@code suspect} (read them with {@link #parseAccountDevice} and {@link #parseSuspect}). Read-only.
+     * sure, what the page showed, the engine's verdict, {@code network} and {@code bot} (as in {@link CheckResult}),
+     * and on newer servers {@code accountDevice} and {@code suspect} (read them with {@link #parseAccountDevice} and
+     * {@link #parseSuspect}). Read-only. {@code visitor.mark} is the mark actually applied (see {@link CheckResult}).
      */
     public JsonNode getEvent(String requestId) {
         if (requestId == null || !REQUEST_ID.matcher(requestId).matches()) throw new TouchqueConfigException("deviceRisk.getEvent() needs a requestId (dre_…)");
@@ -395,6 +469,25 @@ public final class DeviceRiskClient {
         return parseActivity(http.post("/device-risk/activity", body));
     }
 
+    /**
+     * Which bot sent one of your visitor's requests ({@code POST /device-risk/bot-check}), for bots that never run your
+     * page's JavaScript, so the tag never sees them: ChatGPT-User, GPTBot, Meta's crawlers, curl, scripts. Your server
+     * sends the request's address and headers ({@link BotCheckRequest}: the secret headers go empty, the query string
+     * stays with you); Touchque answers from its own data alone (the bot operators' published addresses and signing
+     * keys, its own reverse DNS, its own network data), never from another service. What it cannot check right now is
+     * {@code claimed}, never a guess. {@code identity} {@code unverified} means a spoofed name. {@code suggestion} is
+     * advice in shadow: Touchque never enforces it.
+     *
+     * <p>What the visitor sent never makes it throw: {@link BotCheckRequest.Builder#build()} keeps the request to the
+     * API's limits and says so ({@link BotCheckRequest#truncated()}). It runs on your request path: keep
+     * {@link DeviceRiskOptions#timeout} to what your page can wait. 409 {@code device_risk_off} while off; 429 over your
+     * workspace's bot checks per minute.
+     */
+    public BotCheckResult botCheck(BotCheckRequest request) {
+        if (request == null) throw new TouchqueConfigException("deviceRisk.botCheck() needs a request: BotCheckRequest.builder()…build()");
+        return parseBotCheck(http.post("/device-risk/bot-check", request.body()));
+    }
+
     /** {@code list.contains(value)} for a value that may be null (List.of refuses null). */
     private static boolean oneOf(List<String> list, String value) {
         return value != null && list.contains(value);
@@ -416,6 +509,16 @@ public final class DeviceRiskClient {
         if (card.bin() == null || !BIN.matcher(card.bin()).matches() || card.last4() == null || !LAST4.matcher(card.last4()).matches()) {
             throw new TouchqueConfigException("deviceRisk.activity(): card must be { bin: 6 to 8 digits, last4: 4 digits }");
         }
+    }
+
+    /** The visitor as it came; a {@code mark} other than trusted or step_up reads as null (no mark applied). */
+    private static JsonNode visitorOf(JsonNode v) {
+        if (v == null || !v.isObject()) return null;
+        JsonNode mark = v.get("mark");
+        if (mark == null || mark.isNull() || (mark.isTextual() && ("trusted".equals(mark.asText()) || "step_up".equals(mark.asText())))) return v;
+        ObjectNode out = ((ObjectNode) v).deepCopy();
+        out.putNull("mark");
+        return out;
     }
 
     /** Reads a check answer, failing toward asking: {@code stepUp} is true unless it says exactly false; junk signals are dropped. */
@@ -447,7 +550,7 @@ public final class DeviceRiskClient {
                 oneOf(REPORTS, report) ? report : "invalid",
                 Json.str(body, "requestId"), Json.str(body, "visitorId"),
                 confidence != null && confidence.isNumber() ? confidence.doubleValue() : null,
-                visitor != null && visitor.isObject() ? visitor : null,
+                visitorOf(visitor),
                 counts != null && counts.isObject() ? counts : null,
                 object(body.get("network")), object(body.get("velocity")), object(body.get("bot")),
                 parseAccountDevice(body.get("accountDevice")), parseSuspect(body.get("suspect")),
@@ -509,6 +612,51 @@ public final class DeviceRiskClient {
         JsonNode recorded = body.get("recorded");
         return new ActivityResult(recorded != null && recorded.isBoolean() && recorded.booleanValue(),
                 Json.str(body, "visitorId"), Json.str(body, "pathClass"), List.copyOf(signals));
+    }
+
+    /**
+     * Reads a bot-check answer. Every value comes through as Touchque sent it, one this SDK does not know yet included
+     * (a new category); a missing or empty one is null. What it cannot read is "cannot tell": {@code result}
+     * {@code not_detected} and {@code suggestion} {@code allow}, never a block. {@code bot} is never null; reasons
+     * without a code are dropped; {@code network} is null when the answer has none. The whole answer stays in
+     * {@link BotCheckResult#raw()}.
+     */
+    public static BotCheckResult parseBotCheck(JsonNode raw) {
+        JsonNode body = raw instanceof ObjectNode ? raw : Json.object();
+        JsonNode b = object(body.get("bot"));
+        List<BotCheckResult.Reason> reasons = new ArrayList<>();
+        JsonNode arr = b == null ? null : b.get("reasons");
+        if (arr != null && arr.isArray()) {
+            for (JsonNode r : arr) {
+                String code = text(r, "code");
+                if (code == null) continue;
+                reasons.add(new BotCheckResult.Reason(code, Json.str(r, "text") != null ? Json.str(r, "text") : ""));
+            }
+        }
+        String result = text(b, "result");
+        BotCheckResult.Bot bot = new BotCheckResult.Bot(result != null ? result : "not_detected", text(b, "category"), text(b, "provider"),
+                text(b, "name"), text(b, "identity"), text(b, "verifiedBy"), text(b, "confidence"), text(b, "rule"), List.copyOf(reasons));
+        JsonNode n = object(body.get("network"));
+        BotCheckResult.Network network = n == null ? null : new BotCheckResult.Network(asn(n.get("asn")), text(n, "asnOrg"),
+                text(n, "countryCode"), n.path("hosting").isBoolean() ? Boolean.valueOf(n.path("hosting").booleanValue()) : null);
+        String suggestion = text(body, "suggestion");
+        return new BotCheckResult(bot, network, suggestion != null ? suggestion : "allow", text(body, "rulesVersion"), body);
+    }
+
+    /** A non-empty string field, or null. */
+    private static String text(JsonNode node, String key) {
+        String s = Json.str(node, key);
+        return s == null || s.isEmpty() ? null : s;
+    }
+
+    /** An AS number from a number or a string ({@code 8075}, {@code AS8075}); null otherwise. */
+    private static Long asn(JsonNode v) {
+        if (v == null) return null;
+        if (v.isIntegralNumber() && v.canConvertToLong()) return v.longValue() >= 0 ? v.longValue() : null;
+        if (!v.isTextual()) return null;
+        String s = v.textValue().trim();
+        if (s.regionMatches(true, 0, "AS", 0, 2)) s = s.substring(2);
+        return ASN.matcher(s).matches() ? Long.valueOf(s) : null;
     }
 
     private static long clamp(long v, long min, long max) {

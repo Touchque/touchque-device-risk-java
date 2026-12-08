@@ -92,7 +92,7 @@ public final class DeviceRiskClient {
     public DeviceRiskClient(DeviceRiskOptions options) {
         if (options == null) throw new TouchqueConfigException("options must not be null");
         DeviceRiskOptions.Resolved r = options.resolve();
-        this.http = new TouchqueHttp(r.apiKey(), r.apiSecret(), r.baseUrl(), r.timeout(), r.httpClient());
+        this.http = new TouchqueHttp(r.apiKey(), r.apiSecret(), r.baseUrl(), r.timeout(), r.httpClient(), r.requestId());
         this.webhook = new DeviceRiskWebhook(r.apiSecret());
     }
 

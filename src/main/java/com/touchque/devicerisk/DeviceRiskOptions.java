@@ -4,6 +4,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.function.Supplier;
 
 /**
  * Settings of a {@link DeviceRiskClient}. Anything left null falls back to the environment:
@@ -22,6 +23,7 @@ public final class DeviceRiskOptions {
     private String baseUrl;
     private Duration timeout = Duration.ofSeconds(10);
     private HttpClient httpClient;
+    private Supplier<String> requestId;
 
     /** Your API key from the dashboard ({@code tq_…}). */
     public DeviceRiskOptions apiKey(String value) {
@@ -56,6 +58,21 @@ public final class DeviceRiskOptions {
         return this;
     }
 
+    /**
+     * Your own request id for the current call, sent as {@code X-Request-Id} so Touchque's error
+     * reports and your logs share one id, e.g. {@code () -> MDC.get("requestId")}. Called once per
+     * API request. When it is null, returns null or returns an id that is not 1-64 of
+     * {@code A-Z a-z 0-9 . _ -}, the SDK sends {@code rq_} and 16 random characters.
+     */
+    public DeviceRiskOptions requestId(Supplier<String> value) {
+        this.requestId = value;
+        return this;
+    }
+
+    public Supplier<String> requestId() {
+        return requestId;
+    }
+
     public String apiKey() {
         return apiKey;
     }
@@ -76,7 +93,7 @@ public final class DeviceRiskOptions {
         return httpClient;
     }
 
-    record Resolved(String apiKey, String apiSecret, String baseUrl, Duration timeout, HttpClient httpClient) {
+    record Resolved(String apiKey, String apiSecret, String baseUrl, Duration timeout, HttpClient httpClient, Supplier<String> requestId) {
     }
 
     /** The options with the environment filled in, checked. */
@@ -92,7 +109,7 @@ public final class DeviceRiskOptions {
             throw new TouchqueConfigException("apiKey must start with \"tq_\". Did you accidentally swap apiKey and apiSecret?");
         }
         assertSafeBaseUrl(url, "baseUrl");
-        return new Resolved(key, secret, url.replaceAll("/+$", ""), timeout, httpClient);
+        return new Resolved(key, secret, url.replaceAll("/+$", ""), timeout, httpClient, requestId);
     }
 
     /** Allow plaintext http only for localhost / loopback (local development). */

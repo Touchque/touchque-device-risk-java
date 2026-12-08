@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.TreeMap;
 
 /**
@@ -25,7 +26,7 @@ import java.util.TreeMap;
  * The main Touchque SDK's transport, copied. Internal API.
  */
 public final class TouchqueHttp {
-    public static final String SDK_VERSION = "1.1.0";
+    public static final String SDK_VERSION = "1.2.0";
     static final int MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 
     private final String apiKey;
@@ -33,8 +34,15 @@ public final class TouchqueHttp {
     private final String baseUrl;
     private final Duration timeout;
     private final HttpClient client;
+    private final Supplier<String> requestId;
 
     public TouchqueHttp(String apiKey, String apiSecret, String baseUrl, Duration timeout, HttpClient client) {
+        this(apiKey, apiSecret, baseUrl, timeout, client, null);
+    }
+
+    /** @param requestId the caller's own X-Request-Id for the current call (null: a generated {@code rq_} id) */
+    public TouchqueHttp(String apiKey, String apiSecret, String baseUrl, Duration timeout, HttpClient client, Supplier<String> requestId) {
+        this.requestId = requestId;
         this.apiKey = apiKey;
         this.apiSecret = apiSecret;
         this.baseUrl = baseUrl;
@@ -110,8 +118,10 @@ public final class TouchqueHttp {
         String bodyText = body == null ? "" : Json.write(body);
         String timestamp = Long.toString(System.currentTimeMillis());
         String nonce = Crypto.randomHex(16);
+        String requestId = RequestIds.outgoing(this.requestId);
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(baseUrl + pathWithQuery))
                 .timeout(timeout)
+                .header(RequestIds.HEADER, requestId)
                 .header("x-api-key", apiKey)
                 .header("x-signature", sign(apiSecret, method, pathWithQuery, bodyText, timestamp, nonce))
                 .header("x-timestamp", timestamp)
@@ -129,17 +139,18 @@ public final class TouchqueHttp {
             response = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
             text = readLimited(response.body());
         } catch (HttpTimeoutException e) {
-            throw new TouchqueNetworkException("timed out", e);
+            throw new TouchqueNetworkException("timed out", e, requestId);
         } catch (IOException e) {
-            throw new TouchqueNetworkException(String.valueOf(e.getMessage()), e);
+            throw new TouchqueNetworkException(String.valueOf(e.getMessage()), e, requestId);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new TouchqueNetworkException("interrupted", e);
+            throw new TouchqueNetworkException("interrupted", e, requestId);
         }
         int status = response.statusCode();
         JsonNode parsed = Json.parse(text);
         if (status >= 300) {
             ObjectNode data = parsed instanceof ObjectNode o ? o : Json.object();
+            String answered = RequestIds.answered(response.headers(), Json.str(data, "requestId"), requestId, status);
             if (Json.integer(data, "retryAfter") == null) {
                 response.headers().firstValue("Retry-After").ifPresent(v -> {
                     try {
@@ -151,9 +162,9 @@ public final class TouchqueHttp {
             }
             if (status < 400) {
                 // An API endpoint never redirects; one that does is not Touchque's.
-                throw new TouchqueApiException(status, data, "Touchque: unexpected redirect (HTTP " + status + "); redirects are never followed.");
+                throw new TouchqueApiException(status, data, "Touchque: unexpected redirect (HTTP " + status + "); redirects are never followed.").withRequestId(answered);
             }
-            throw TouchqueFeatureException.of(status, data, null);
+            throw TouchqueFeatureException.of(status, data, null).withRequestId(answered);
         }
         return parsed != null ? parsed : Json.object();
     }

@@ -42,20 +42,20 @@ class RequestIdTest {
     @Test
     void a5xxCarriesTheCaseCodeAndTheAnsweredRequestId() throws Exception {
         try (Support.Stub stub = new Support.Stub(s -> new Support.Answer(500,
-                Map.of("error", "internal_error", "caseCode", "OR-7K2P-9QXM", "requestId", "body-id"), Map.of("X-Request-Id", "header-id")))) {
+                Map.of("error", "internal_error", "caseCode", "7K2-P9Q-XMB", "requestId", "body-id"), Map.of("X-Request-Id", "header-id")))) {
             TouchqueApiException e = assertThrows(TouchqueApiException.class, () -> client(stub.baseUrl, null).searchEvents(new DeviceRiskClient.SearchOptions()));
             assertEquals(500, e.status());
-            assertEquals("OR-7K2P-9QXM", e.caseCode());
+            assertEquals("7K2-P9Q-XMB", e.caseCode());
             assertEquals("header-id", e.requestId());
         }
     }
 
     @Test
     void theRequestIdFallsBackToTheBodyThenToTheIdSent() throws Exception {
-        try (Support.Stub stub = new Support.Stub(s -> Support.Answer.json(502, Map.of("caseCode", "TQ-AAAA-BBBB", "requestId", "body-id")))) {
+        try (Support.Stub stub = new Support.Stub(s -> Support.Answer.json(502, Map.of("caseCode", "AAA-BBB-CCC", "requestId", "body-id")))) {
             TouchqueApiException e = assertThrows(TouchqueApiException.class, () -> client(stub.baseUrl, () -> "mine-1").searchEvents(new DeviceRiskClient.SearchOptions()));
             assertEquals("body-id", e.requestId());
-            assertEquals("TQ-AAAA-BBBB", e.caseCode());
+            assertEquals("AAA-BBB-CCC", e.caseCode());
         }
         // A 4xx body's requestId is an approval request's id, never the X-Request-Id.
         try (Support.Stub stub = new Support.Stub(s -> Support.Answer.json(403, Map.of("code", "blocked", "requestId", "login-1")))) {

@@ -8,8 +8,8 @@ import com.touchque.devicerisk.internal.Json;
  * {@link #feature()} is the catalog id ({@code device_risk}, {@code ai_agents},
  * {@code mobile_sdk}, {@code ciam}…) and {@link #featureReason()} says why:
  * <ul>
- *   <li>{@link Reason#NOT_IN_PLAN}: not in its plan ({@code feature_not_in_plan}); an
- *       owner or admin adds it in the Touchque dashboard;</li>
+ *   <li>{@link Reason#NOT_IN_PLAN}: not in its plan ({@code feature_not_in_plan});
+ *       Touchque turns modules on, so ask Touchque support (support.touchque.com);</li>
  *   <li>{@link Reason#READ_ONLY}: being turned off ({@code feature_read_only}); reads
  *       still work for 14 days, changes are refused;</li>
  *   <li>{@link Reason#OFF}: switched off on this Touchque deployment ({@code feature_off}).</li>

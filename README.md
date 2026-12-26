@@ -19,7 +19,7 @@ requestId to the main SDK's `LoginRequestOptions.deviceRiskRequestId(…)` / `Ri
 <dependency>
   <groupId>com.touchque</groupId>
   <artifactId>touchque-device-risk</artifactId>
-  <version>1.2.0</version>
+  <version>1.2.1</version>
 </dependency>
 ```
 
@@ -212,11 +212,11 @@ If a file uses both, import one of them by its full name.
 
 Every `TouchqueApiException` carries two ids, 5xx errors included:
 
-- `e.caseCode()`: the code to show your end user, e.g. "Something went wrong. Tell support: OR-7K2P-9QXM". A 5xx answer
-  carries an error case code (`TQ-…` or `OR-…`); a refusal carries its "Why?" code (`K7P-2QX`). It may be null.
+- `e.caseCode()`: the code to show your end user, e.g. "Something went wrong. Tell support: 7K2-P9Q-XMB". A 5xx answer
+  carries an error code (9 characters, XXX-XXX-XXX); a refusal carries its "Why?" code (`K7P-2QX`). It may be null.
 - `e.requestId()`: the call's `X-Request-Id` (not an identification's `requestId`). Log it with your own error.
 
-Your team can search both in the Touchque dashboard (Reports → Errors). Every API request sends `X-Request-Id`: pass `new DeviceRiskOptions().requestId(() -> MDC.get("requestId"))`
+Your team can open the code in the Touchque dashboard (Reports → Errors); an error opened there shows its request id, to match your logs. Every API request sends `X-Request-Id`: pass `new DeviceRiskOptions().requestId(() -> MDC.get("requestId"))`
 to reuse your own id (1-64 of `A-Z a-z 0-9 . _ -`), otherwise the SDK sends `rq_` and 16 random characters.
 A `TouchqueNetworkException` carries the `requestId()` it sent.
 

@@ -66,9 +66,9 @@ public class TouchqueApiException extends TouchqueException {
     }
 
     /**
-     * The code to show the user ("Tell support: OR-7K2P-9QXM"): a refusal's "Why?" case code
-     * ({@code K7P-2QX}), or a 5xx error's case code ({@code TQ-…}, {@code OR-…}); your team opens
-     * it in the dashboard. Null when the answer has none.
+     * The code to show the user ("Tell support: 7K2-P9Q-XMB"): a refusal's "Why?" case code
+     * ({@code K7P-2QX}), or a 5xx answer's error code (9 characters, XXX-XXX-XXX); your team
+     * opens it in the dashboard. Null when the answer has none.
      */
     public String caseCode() {
         return Json.str(body, "caseCode");
